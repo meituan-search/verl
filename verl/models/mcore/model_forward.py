@@ -305,16 +305,36 @@ def gptmodel_forward_model_engine(
 
         tree_ctx = None
         if use_prefix_tree:
-            from verl.utils.prefix_tree.forward import prepare_prefix_tree, tree_post_processing
+            if (logits_processor_args or {}).get("prefix_tree_attention", "flex") == "dsv41":
+                if local_cp_size is not None:
+                    raise RuntimeError(
+                        "prefix_tree_attention='dsv41' does not support dynamic CP (fail closed); "
+                        "use a static contiguous CP partition"
+                    )
+                from verl.utils.prefix_tree.dsv41_forward import prepare_dsv41
 
-            tree_ctx = prepare_prefix_tree(
-                model,
-                input_ids,
-                logits_processor_args,
-                model_kwargs,
-                vision_model=vision_model,
-                mtp_enable_train=mtp_enable_train,
-            )
+                # DSv4.1 CSA2 ratio-two path: opt-in, fails closed (never falls
+                # back to the standard THD path or MAGI/flex). Merges the local
+                # padding_mask into model_kwargs (stock kwarg).
+                tree_ctx = prepare_dsv41(
+                    model,
+                    input_ids,
+                    logits_processor_args,
+                    model_kwargs,
+                    vision_model=vision_model,
+                    mtp_enable_train=mtp_enable_train,
+                )
+            else:
+                from verl.utils.prefix_tree.forward import prepare_prefix_tree
+
+                tree_ctx = prepare_prefix_tree(
+                    model,
+                    input_ids,
+                    logits_processor_args,
+                    model_kwargs,
+                    vision_model=vision_model,
+                    mtp_enable_train=mtp_enable_train,
+                )
 
         if tree_ctx is None:
             input_ids_rmpad, packed_seq_params, position_ids_rmpad = preprocess_thd_engine(
@@ -331,7 +351,9 @@ def gptmodel_forward_model_engine(
         else:
             input_ids_rmpad = tree_ctx.input_ids
             position_ids_rmpad = tree_ctx.position_ids
-            packed_seq_params = None
+            # dsv41 ctx carries the prepared PackedSeqParams with prefix
+            # metadata (stock model-boundary kwarg); magi/flex ctx -> None.
+            packed_seq_params = getattr(tree_ctx, "packed_seq_params", None)
 
         args = {}
         if mtp_enable_train and post_process:
@@ -382,7 +404,18 @@ def gptmodel_forward_model_engine(
         )
 
         if tree_ctx is not None:
-            output = tree_post_processing(tree_ctx, output_orig, logits_processor, logits_processor_args, post_process)
+            if getattr(tree_ctx, "attention", None) == "dsv41":
+                from verl.utils.prefix_tree.dsv41_forward import dsv41_tree_post_processing
+
+                output = dsv41_tree_post_processing(
+                    tree_ctx, output_orig, logits_processor, logits_processor_args, post_process
+                )
+            else:
+                from verl.utils.prefix_tree.forward import tree_post_processing
+
+                output = tree_post_processing(
+                    tree_ctx, output_orig, logits_processor, logits_processor_args, post_process
+                )
         elif post_process and logits_processor is not None:
             args = {
                 k: preprocess_thd_engine(
@@ -428,6 +461,10 @@ def gptmodel_forward_model_engine(
         so it is recommended to disable dynamic batch size and set batch size to 1
         """
         assert local_cp_size is None, "dynamic_CP is not supported for bshd format"
+        if (logits_processor_args or {}).get("use_prefix_tree", False) and (
+            (logits_processor_args or {}).get("prefix_tree_attention", "flex") == "dsv41"
+        ):
+            raise RuntimeError("prefix_tree_attention='dsv41' requires data_format='thd' (fail closed)")
 
         input_ids_bshd, attention_mask_bshd, position_ids_bshd = preprocess_bshd_engine(
             input_ids,

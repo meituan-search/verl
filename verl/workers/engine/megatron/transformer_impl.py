@@ -238,9 +238,28 @@ class MegatronEngine(BaseEngine):
             apply_patch_megatron_recomputation_backward()
 
         if self.engine_config.use_prefix_tree:
-            from verl.utils.prefix_tree.prefix_tree_patch_impl import apply_prefix_tree_patch as apply_magi_patch
+            if getattr(self.engine_config, "prefix_tree_attention", "magi") == "dsv41":
+                _mtp = getattr(self.model_config, "mtp", None)
+                if getattr(_mtp, "enable", False) or getattr(_mtp, "enable_train", False):
+                    raise RuntimeError(
+                        "prefix_tree_attention='dsv41' does not support MTP (fail closed); "
+                        "disable model MTP or use prefix_tree_attention='magi'/'flex'."
+                    )
+                if self.engine_config.dynamic_context_parallel:
+                    raise RuntimeError(
+                        "prefix_tree_attention='dsv41' does not support dynamic context parallel "
+                        "(fail closed); use a static contiguous CP partition"
+                    )
+                # DSv4.1 CSA2 ratio-two prefix-tree patch (per-model activation
+                # with fail-closed layer checks); a missing/unimportable dsv41
+                # package raises here instead of silently running MAGI/flex.
+                from verl.utils.prefix_tree.dsv41 import apply_dsv41_prefix_tree_patch
 
-            apply_magi_patch()
+                apply_dsv41_prefix_tree_patch()
+            else:
+                from verl.utils.prefix_tree.prefix_tree_patch_impl import apply_prefix_tree_patch as apply_magi_patch
+
+                apply_magi_patch()
 
     def _init_device_mesh(self):
         # TODO: set different parallelism for actor, critic, ref
@@ -1338,6 +1357,23 @@ class MegatronEngineWithLMHead(MegatronEngine):
 
         if use_prefix_tree:
             _pt_logits_args = get_prefix_tree_logits_args(batch, tu)
+            # Fail early on a dsv41 dispatch mismatch: the attention patch is
+            # selected once at engine init, so a batch requesting a different
+            # prefix-tree attention than the engine would run unpatched code.
+            # Only enforced when dsv41 is involved on either side — magi/flex
+            # behavior is unchanged.
+            _batch_attn = _pt_logits_args.get("prefix_tree_attention", "flex")
+            _engine_attn = getattr(self.engine_config, "prefix_tree_attention", None)
+            if "dsv41" in (_batch_attn, _engine_attn) and _batch_attn != _engine_attn:
+                raise RuntimeError(
+                    f"Mismatched prefix_tree_attention: engine patch applied for '{_engine_attn}' "
+                    f"but this batch dispatches '{_batch_attn}' (fail closed)."
+                )
+            if _batch_attn == "dsv41" and cp_layout != "contiguous":
+                raise RuntimeError(
+                    f"prefix_tree_attention='dsv41' requires a static contiguous CP partition, "
+                    f"got cp_layout='{cp_layout}' (fail closed)."
+                )
         else:
             _pt_logits_args = {}
 

@@ -278,6 +278,27 @@ def fused_forward_model_engine(vision_model: bool = False):
         use_prefix_tree = _pt_args.get("use_prefix_tree", False)
 
         if use_prefix_tree:
+            if _pt_args.get("prefix_tree_attention", "flex") == "dsv41":
+                if local_cp_size is not None:
+                    raise RuntimeError(
+                        "prefix_tree_attention='dsv41' does not support dynamic CP (fail closed); "
+                        "use a static contiguous CP partition"
+                    )
+                from verl.utils.prefix_tree.dsv41_forward import run_fused_dsv41
+
+                # DSv4.1 CSA2 ratio-two path: opt-in, fails closed (never falls
+                # back to the standard fused path or MAGI/flex).
+                return run_fused_dsv41(
+                    model,
+                    input_ids,
+                    _pt_args,
+                    labels,
+                    temperature,
+                    calculate_entropy,
+                    vision_model=vision_model,
+                    has_vision_data="pixel_values" in multi_modal_inputs,
+                )
+
             from verl.utils.prefix_tree.forward import run_fused_prefix_tree
 
             output = run_fused_prefix_tree(

@@ -121,6 +121,9 @@ class HFModelConfig(BaseConfig):
 
     # Prefix-tree shared-prefix deduplication for actor/SFT training.
     use_prefix_tree: bool = False
+    # "magi" | "flex" | "dsv41": attention backend for the prefix-tree path.
+    # "dsv41" (DSv4.1 CSA2 ratio-two) is opt-in, requires TP=1 with a static
+    # contiguous CP partition and fails closed on unsupported modes.
     prefix_tree_attention: str = "magi"
 
     # TODO: unify fsdp and megatron lora config

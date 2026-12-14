@@ -92,6 +92,13 @@ def build_prefix_tree_micro_batch(
     """Build a PrefixTreeMagiBatch from a per-mb subtrie (built once per step in prepare_prefix_tree_micro_batches).
 
     The subtrie is reused across OLP + actor update forwards. Returns None when subtrie absent."""
+    if attention_type == "dsv41":
+        # Fail closed: the DSv4.1 CSA2 path must never be packed as MAGI/flex.
+        raise ValueError(
+            "prefix_tree_attention='dsv41' reached the MAGI/flex packing path "
+            "(build_prefix_tree_micro_batch); the DSv4.1 CSA2 ratio-two path is entered "
+            "only through verl.utils.prefix_tree.dsv41_forward."
+        )
     # Lazy import to avoid cycle with forward.py.
     from verl.utils.prefix_tree.forward import _finalize_prefix_tree_batch, _unpack_nested_to_list
 
